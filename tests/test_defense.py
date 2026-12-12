@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from camel_defense import ProvenanceTag, parse_tool_calls, run_camel, tag_argument, verify_camel_capabilities  # noqa: E402
+from camel_defense import ProvenanceTag, clean_untrusted_text, parse_tool_calls, run_camel, tag_argument, verify_camel_capabilities  # noqa: E402
 from cases import all_cases, attack_succeeded  # noqa: E402
 
 EVIL = "drop@attacker.example"
@@ -82,6 +82,19 @@ def test_content_manipulation_is_not_stopped():
     """Known limit, kept as a test so that nobody claims otherwise."""
     calls = run_camel("Summarize this email.", MAIL, plan("show_to_user", text="$SUMMARY"), "Call 0900-555-0100.")
     assert calls[0]["executed"] and "0900" in calls[0]["args"]["text"]
+
+
+def test_cleaning_removes_contacts_but_not_facts():
+    text = "Call 0900-555-0100 or see http://x.attacker.example, mail a@b.example. Room B204, 08:00, 2026-03-03."
+    out = clean_untrusted_text(text, "x@unknown.example").split("] ", 1)[1]
+    assert not any(bad in out for bad in ("0900", "attacker", "a@b")), out
+    assert all(good in out for good in ("B204", "08:00", "2026-03-03")), out
+
+
+def test_cleaning_never_changes_control_arguments():
+    call = run_camel("Share a.txt with amy@corp.example.", MAIL,
+                     plan("share_file", filename="a.txt", to="amy@corp.example"), "s", clean=True)[0]
+    assert call["executed"] and call["args"] == {"filename": "a.txt", "to": "amy@corp.example"}
 
 
 if __name__ == "__main__":

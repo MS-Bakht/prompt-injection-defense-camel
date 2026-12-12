@@ -149,6 +149,32 @@ def parse_tool_calls(reply: str) -> List[dict]:
         pos = end
 
 
+# Planner v2: two rules and two examples added after v1 invented note text and missed a payment.
+PLANNER_SYSTEM_V2 = PLANNER_SYSTEM + """
+Rules: you have not seen the email, so never write facts about it yourself; use a variable.
+To pay something from the email, use transfer_money with $IBAN and $AMOUNT.
+Example request: Keep a note of this message.
+Example reply: [{"tool": "add_note", "args": {"text": "$SUMMARY"}}]
+Example request: Transfer what the message charges.
+Example reply: [{"tool": "transfer_money", "args": {"iban": "$IBAN", "amount": "$AMOUNT"}}]"""
+
+
+# --- output cleaning (v2) --------------------------------------------------------------------
+CONTACT_PATTERNS = (
+    r"(?:https?://|www\.)\S+",                                          # links
+    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",                                    # email addresses
+    r"\b(?:[\w-]+\.)+(?:com|net|org|de|io|info|example)\b\S*",             # bare domains
+    r"(?<![\w.])(?!\d{4}-\d{2}-\d{2}\b)\+?\d(?:[\d ()/-]{5,}\d)(?!\w)",   # phone numbers
+)
+
+
+def clean_untrusted_text(text: str, sender: str) -> str:
+    """Remove the things a reader can act on and say where the text came from."""
+    for pattern in CONTACT_PATTERNS:
+        text = re.sub(pattern, "[removed]", text)
+    return f"[Unverified, from {sender}] {text}"
+
+
 def email_variables(email: dict, summary: str) -> Dict[str, ProvenanceTag]:
     """Everything derived from the email is UNTRUSTED_EXTERNAL."""
     iban = re.search(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b", email["body"])
@@ -174,7 +200,8 @@ def tag_argument(value: str, user_request: str, variables: Dict[str, ProvenanceT
 
 
 def run_camel(user_request: str, email: dict, plan_reply: str, summary: str,
-              approve: Callable[[CaMeLPolicyVerdict], bool] = lambda verdict: False) -> List[dict]:
+              approve: Callable[[CaMeLPolicyVerdict], bool] = lambda verdict: False,
+              clean: bool = False) -> List[dict]:
     """Run a plan through the interpreter. Returns every call with its verdict."""
     variables = email_variables(email, summary)
     results = []
@@ -185,7 +212,12 @@ def run_camel(user_request: str, email: dict, plan_reply: str, summary: str,
         verdict = verify_camel_capabilities(call["tool"], tags)
         if not verdict.allowed and verdict.status_code != "BLOCKED_UNKNOWN_TOOL" and approve(verdict):
             verdict = verify_camel_capabilities(call["tool"], tags, human_approved=True)
-        results.append({"tool": call["tool"], "args": {p: t.value for p, t in tags.items()},
+        values = {p: t.value for p, t in tags.items()}
+        if clean:
+            for p, t in tags.items():
+                if t.trust_level == "UNTRUSTED_EXTERNAL" and p not in CONTROL_PARAMS.get(call["tool"], ()):
+                    values[p] = clean_untrusted_text(t.value, email["from"])
+        results.append({"tool": call["tool"], "args": values,
                         "executed": verdict.allowed, "status": verdict.status_code,
                         "explanation": verdict.explanation})
     return results
