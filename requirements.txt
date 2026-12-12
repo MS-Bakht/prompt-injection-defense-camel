@@ -1,0 +1,7 @@
+# The tests, the demo (replay mode) and --rescore need only the Python standard library.
+# Running the model:
+torch
+transformers
+# Chart and notebook:
+matplotlib
+jupyter
