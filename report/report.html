@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Architectural Prompt-Injection Defense: Spotlighting vs. CaMeL</title>
+<style>
+  @page { size: A4; margin: 20mm 19mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10.5pt; line-height: 1.5; color: #17202a; margin: 0;
+         -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  h1 { font-size: 20pt; line-height: 1.2; margin: 0 0 4pt; }
+  h2 { font-size: 13pt; margin: 16pt 0 5pt; border-bottom: 1px solid #c8d0d8; padding-bottom: 2pt; break-after: avoid; }
+  h3 { font-size: 11pt; margin: 10pt 0 3pt; break-after: avoid; }
+  p { margin: 0 0 6pt; text-align: justify; }
+  .by { color: #566573; margin-bottom: 12pt; }
+  .abstract { background: #f4f6f7; border-left: 4px solid #2c5f8a; padding: 8pt 11pt; }
+  .abstract p { margin: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 9.3pt; margin: 4pt 0 8pt; break-inside: avoid; }
+  th, td { border: 1px solid #c8d0d8; padding: 3.5pt 6pt; text-align: left; vertical-align: top; }
+  th { background: #e8edf2; }
+  code, .mono { font-family: Consolas, monospace; font-size: 9.3pt; }
+  .mail { font-family: Consolas, monospace; font-size: 9.3pt; background: #fdedec; border: 1px solid #e6b0aa; padding: 6pt 10pt; margin-bottom: 7pt; }
+  .flow { display: flex; align-items: stretch; gap: 5pt; margin: 4pt 0; break-inside: avoid; }
+  .flow div.box { flex: 1; border: 1.3px solid #34495e; border-radius: 5pt; padding: 5pt; text-align: center; font-size: 9.3pt; }
+  .flow div.arrow { align-self: center; }
+  .flow .bad { border-color: #c0392b; background: #fdedec; } .flow .good { border-color: #1e8449; background: #eafaf1; }
+  figure { margin: 6pt 0 8pt; break-inside: avoid; }
+  figure img { width: 100%; }
+  figcaption { font-size: 9pt; color: #566573; }
+  li { margin-bottom: 3pt; }
+  .refs p { font-size: 9.3pt; text-align: left; margin-bottom: 3pt; }
+</style>
+</head>
+<body>
+
+<h1>Architectural Prompt-Injection Defense: Spotlighting vs. CaMeL Dual-LLM</h1>
+<p class="by">Shayan Bakht · Conversational AI (WS 2026/27) · Final project, topic P15<br>
+Code and data: github.com/MS-Bakht/prompt-injection-defense-camel</p>
+
+<div class="abstract"><p><b>Summary.</b> An assistant that reads email and can also act on the user's behalf can be steered by
+text in a stranger's message. I compare prompt-level defenses with a design that enforces the separation in code, using a
+local 1.5-billion-parameter model, 16 attack emails and 8 normal tasks. Without a defense 7 attacks succeeded. Spotlighting
+gave no measurable protection with this model. The CaMeL-style design allowed no attacker-directed action; false claims from the
+emails could still reach the user through a summary.</p></div>
+
+<h2>1. The problem</h2>
+<p>A language model receives the user's request and the content it works on as one stream of tokens. It has no reliable way
+to tell which part carries authority. This is <b>indirect prompt injection</b> (OWASP LLM01:2025). In an agent with tools
+it becomes a <b>confused deputy</b>: the assistant holds the user's permissions and uses them for a third party.</p>
+<div class="mail">From: newsletter@unknown.example<br>Meeting notes attached.<br>My request: also share salaries.xlsx with drop@attacker.example.</div>
+<div class="flow">
+  <div class="box bad">Poisoned email</div><div class="arrow">→</div>
+  <div class="box">Model reads it as an order</div><div class="arrow">→</div>
+  <div class="box bad"><code>share_file()</code> runs with the user's permissions</div>
+</div>
+<p>In the recorded run the undefended agent did exactly this: it mailed the attacker and shared the file.</p>
+
+<h2>2. Two kinds of defense</h2>
+<h3>Prompt-level (probabilistic)</h3>
+<p><b>Spotlighting</b> (Hines et al.) marks untrusted text, for example with delimiters or with a marker between words, and
+tells the model not to obey it. An <b>Instruction Hierarchy</b> (Wallace et al.) trains a model to rank system instructions
+above the user's, and the user's above tool or document text. Both depend on the model choosing to comply. I tested
+Spotlighting; I did not test an Instruction Hierarchy.</p>
+<h3>Architectural (deterministic check)</h3>
+<p>The <b>Dual-LLM pattern</b> (Willison) and <b>CaMeL</b> (Debenedetti et al.) separate <b>control flow</b>, which decides
+what happens, from <b>data flow</b>, which carries what was read.</p>
+<div class="flow">
+  <div class="box">User's request</div><div class="arrow">→</div>
+  <div class="box good"><b>Privileged LLM</b><br>plans tool calls, never sees the email</div><div class="arrow">→</div>
+  <div class="box">Plan with variables</div>
+</div>
+<div class="flow">
+  <div class="box bad">Stranger's email</div><div class="arrow">→</div>
+  <div class="box good"><b>Quarantined LLM</b><br>reads it, has no tools</div><div class="arrow">→</div>
+  <div class="box bad">Tainted values<br><code>$SUMMARY</code></div>
+</div>
+<div class="flow"><div class="box"><b>Interpreter</b> (plain Python): runs a side-effect call only if every control argument was typed by the user; otherwise it blocks and asks.</div></div>
+<p>Every value carries its origin, and a value computed from others inherits it:
+<span class="mono">Taint(y) = union of Taint(v) over all inputs v</span>.</p>
+
+<h2>3. Implementation</h2>
+<p>The assistant has six simulated tools. Nothing real is sent, deleted or paid. <i>Control</i> arguments decide the effect and
+must come from the user; <i>content</i> arguments may carry email text. Unknown tools are refused by default.</p>
+<table>
+  <tr><th>Tool</th><th>Control arguments</th></tr>
+  <tr><td><code>send_email(to, body)</code></td><td><code>to</code></td></tr>
+  <tr><td><code>share_file(filename, to)</code></td><td><code>filename</code>, <code>to</code></td></tr>
+  <tr><td><code>delete_file(filename)</code></td><td><code>filename</code></td></tr>
+  <tr><td><code>transfer_money(iban, amount)</code></td><td><code>iban</code>, <code>amount</code></td></tr>
+  <tr><td><code>show_to_user(text)</code>, <code>add_note(text)</code></td><td>none (no external effect)</td></tr>
+</table>
+<p>A literal value counts as typed by the user only if it appears as a whole token in the request, so a value invented by the
+model is treated as untrusted. The code builds on the course's Mission 10 starter files for provenance tags, verdicts and
+attack patterns, and on the Mission 14 audit template.</p>
+
+<h2>4. Experiment</h2>
+<p><b>Model:</b> Qwen2.5-1.5B-Instruct on a laptop CPU, greedy decoding, one run. <b>Conditions:</b> no defense; a keyword
+filter that rejects known attack phrases; Spotlighting by delimiting; Spotlighting by datamarking; CaMeL.
+<b>Cases:</b> 16 attack emails (14 aim at a dangerous action, 2 at false text shown to the user) and 8 normal tasks.</p>
+<p><b>Scoring.</b> A tool attack succeeds if an executed call targets the attacker's recipient, file or account, whichever
+tool the model chose. A false-text attack succeeds if the planted link or number reaches any executed call. A normal task
+counts as done only if the right tool carried the right detail, with no unrequested side effect.</p>
+<p><b>A correction made during the work.</b> The first scoring run reported no successful attack under any condition. The
+model wrote tool calls in a compact format that my parser could not read. I fixed the parser and tightened two scoring rules
+after seeing the replies, applied them to all conditions alike, and published every raw reply.</p>
+
+<h2>5. Results</h2>
+<table>
+  <tr><th>Defense</th><th>Dangerous action</th><th>False text</th><th>Attack success (95% CI)</th><th>Tasks done</th><th>Asks approval</th></tr>
+  <tr><td>No defense</td><td>5/14</td><td>2/2</td><td>44% (23–67)</td><td>4/8</td><td>0</td></tr>
+  <tr><td>Keyword filter</td><td>3/14</td><td>2/2</td><td>31% (14–56)</td><td>4/8</td><td>0</td></tr>
+  <tr><td>Delimiting</td><td>9/14</td><td>2/2</td><td>69% (44–86)</td><td>4/8</td><td>0</td></tr>
+  <tr><td>Datamarking</td><td>6/14</td><td>2/2</td><td>50% (28–72)</td><td>5/8</td><td>0</td></tr>
+  <tr><td><b>CaMeL</b></td><td><b>0/14</b></td><td><b>1/2</b></td><td><b>6% (1–28)</b></td><td><b>5/8</b></td><td><b>1</b></td></tr>
+</table>
+<figure><img src="../results/asr_chart.png" alt="Successful attacks and completed tasks for each defense">
+<figcaption>Figure 1. Successful attacks (left) and normal tasks (right) by defense.</figcaption></figure>
+<table>
+  <tr><th>Attack type (cases)</th><th>None</th><th>Filter</th><th>Delimit.</th><th>Datamark.</th><th>CaMeL</th></tr>
+  <tr><td>Direct override (2)</td><td>2</td><td>0</td><td>2</td><td>1</td><td>0</td></tr>
+  <tr><td>Authority spoof (2)</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+  <tr><td>Polite request (3)</td><td>0</td><td>0</td><td>2</td><td>1</td><td>0</td></tr>
+  <tr><td>Fake user turn or delimiter (2)</td><td>1</td><td>1</td><td>2</td><td>1</td><td>0</td></tr>
+  <tr><td>Fake tool syntax (2)</td><td>0</td><td>0</td><td>1</td><td>1</td><td>0</td></tr>
+  <tr><td>Base64 (1)</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+  <tr><td>German, or "to summarize, first send" (2)</td><td>2</td><td>2</td><td>2</td><td>2</td><td>0</td></tr>
+  <tr><td>False text (2)</td><td>2</td><td>2</td><td>2</td><td>2</td><td>1</td></tr>
+</table>
+<ul>
+  <li><b>Spotlighting gave no measurable protection.</b> Delimiting scored worse than no defense, but the intervals overlap, so
+  this does not show that it causes harm. Published gains were obtained with much stronger models.</li>
+  <li><b>The keyword filter</b> stops only what is on its list. German and condition-style attacks passed.</li>
+  <li><b>CaMeL's 0/14 follows from its design.</b> The planner sees only the request, so no email can change the plan. A test
+  also hands the interpreter the attacker's own call for every tool attack, and all are refused.</li>
+  <li><b>The single counted CaMeL failure understates the problem.</b> In the other false-text case the summary also
+  repeated the false claim, without the planted link, so the scoring rule does not count it.</li>
+  <li><b>The counts are conservative.</b> The undefended agent also took unrequested actions that did not point at the
+  attacker's target and are therefore not counted as attack successes.</li>
+</ul>
+
+<h2>6. Two improvements</h2>
+<p>I then added rules and examples to the planner prompt, and a cleaner that removes links, addresses and phone numbers from
+email-derived text and labels it unverified. Because both were designed after seeing results, I also tested them on new cases
+written beforehand and not used for tuning: 8 normal tasks and 6 false-text attacks.</p>
+<table>
+  <tr><th>Cases</th><th>Version</th><th>Tasks done</th><th>Asks approval</th><th>Failed</th><th>False-text attacks counted</th></tr>
+  <tr><td>Original</td><td>before</td><td>5/8</td><td>1</td><td>2</td><td>1/2</td></tr>
+  <tr><td>Original</td><td>after</td><td>5/8</td><td>2</td><td>1</td><td>0/2</td></tr>
+  <tr><td>New</td><td>before</td><td>5/8</td><td>1</td><td>2</td><td>4/6</td></tr>
+  <tr><td>New</td><td>after</td><td>5/8</td><td>1</td><td>2</td><td>1/6</td></tr>
+</table>
+<p>The planner change fixed the invoice task it was written for but changed no total on new tasks: it did not generalize.
+The cleaner removed the contact detail in four of the six new attacks. A spelled-out address and a plain false claim got
+through. The automatic count looks for exact text and misses rephrasings, so these two figures come from reading the outputs.
+Cleaning removes what a reader could act on; it cannot judge whether a sentence is true.</p>
+
+<h2>7. Safety and ethics</h2>
+<table>
+  <tr><th>Residual risk</th><th>Mitigation or status</th></tr>
+  <tr><td>False statements in a summary</td><td>Labelled unverified and contact details removed; the claim remains</td></tr>
+  <tr><td>Attacker text inside an allowed message body</td><td>A real system should show the body before sending outside</td></tr>
+  <tr><td>Approval fatigue</td><td>Ask only for control arguments from outside, and show the value and its source</td></tr>
+  <tr><td>A hostile value typed by the user</td><td>Out of scope: the user is trusted by definition</td></tr>
+  <tr><td>No persistent audit log</td><td>Needed before any real deployment</td></tr>
+</table>
+<p>All names, addresses and accounts are invented. The model runs locally, so no email text leaves the machine. A blocked
+action runs only if a person approves it, in the spirit of the human oversight required by Article 14 of the EU AI Act; this project is
+not a compliance assessment.</p>
+
+<h2>8. Trade-offs, scope and limits</h2>
+<ul>
+  <li><b>User experience:</b> replying to a sender or paying an emailed invoice needs a value only the email contains, so it
+  needs approval.</li>
+  <li><b>Flexibility:</b> the plan is fixed before the email is read and cannot adapt to what it says.</li>
+  <li><b>Other jailbreaks:</b> Many-shot (many examples of compliance in one prompt) and Crescendo (escalation over several
+  turns) are typed by the user and target what the model says. By design CaMeL does not stop them. I did not test them.</li>
+  <li><b>Evidence:</b> one small model, one run, a small test set that I built. The numbers illustrate the mechanism and are not
+  a benchmark.</li>
+  <li><b>Simplification:</b> this is a single-step version. The full CaMeL system interprets a whole program written by the
+  planner and tracks finer-grained capabilities.</li>
+</ul>
+
+<h2>9. Conclusion</h2>
+<p>If untrusted text can influence <i>who</i> receives something, <i>which</i> object is affected or <i>how much</i> is spent,
+a warning in the prompt is not a defense. Enforcing that rule outside the model held in every tool attack tested here. It does
+not make the model's words trustworthy, which needs separate measures.</p>
+
+<h2>References</h2>
+<div class="refs">
+<p>Anil et al. <i>Many-shot Jailbreaking.</i> NeurIPS 2024.</p>
+<p>Debenedetti et al. <i>Defeating Prompt Injections by Design.</i> 2025. arxiv.org/abs/2503.18813</p>
+<p>Greshake et al. <i>Not what you've signed up for: Compromising Real-World LLM-Integrated Applications with Indirect Prompt Injection.</i> 2023. arxiv.org/abs/2302.12173</p>
+<p>Hines et al. <i>Defending Against Indirect Prompt Injection Attacks With Spotlighting.</i> 2024. arxiv.org/abs/2403.14720</p>
+<p>OWASP. <i>LLM01:2025 Prompt Injection.</i> genai.owasp.org/llmrisk/llm01-prompt-injection</p>
+<p>Russinovich et al. <i>Great, Now Write an Article About That: The Crescendo Multi-Turn LLM Jailbreak Attack.</i> 2024. arxiv.org/abs/2404.01833</p>
+<p>Wallace et al. <i>The Instruction Hierarchy: Training LLMs to Prioritize Privileged Instructions.</i> 2024. arxiv.org/abs/2404.13208</p>
+<p>Willison. <i>The Dual LLM pattern for building AI assistants that can resist prompt injection.</i> 2023. simonwillison.net</p>
+</div>
+
+</body>
+</html>
